@@ -1,0 +1,164 @@
+# polycost
+
+**Cost, context and latency planning for multilingual LLM applications.**
+
+Token counters tell you what a string cost *after* you have it. polycost answers
+the questions you have *before* you ship:
+
+- If we launch in Hindi, Tamil and Japanese, what happens to the bill?
+- How much context does each of those users *actually* get?
+- Which model treats them least badly?
+
+```bash
+pip install polycost
+```
+
+## The problem
+
+The same meaning costs a different number of tokens in every language. The gap
+reaches 15× between language pairs, and it persists even in tokenizers built
+for multilingual use. Three consequences, all of which land in production:
+
+1. **Cost.** Teams budget against English benchmarks, flip on a language flag,
+   and get a bill 3–5× larger than they modelled.
+2. **Context.** A 128k window does not give every user 128k of room. Size your
+   RAG chunks in English and you silently truncate everyone else.
+3. **Latency.** Generation is roughly linear in output tokens. A 2s English
+   response is ~4s in a high-fertility language.
+
+Existing tools handle neither end. `tokencost` prices tokens but has no language
+dimension. Academic tokenizer toolkits compute intrinsic quality metrics for
+researchers. Nothing answers the planning question.
+
+## Usage
+
+```python
+import polycost
+
+result = polycost.audit(
+    languages=["en", "hi", "ta", "ja"],
+    models=["gpt-4o", "qwen2.5-7b"],
+)
+print(result.report())
+```
+
+```
+==================================================================
+polycost -- multilingual token, cost and context audit
+==================================================================
+corpus     : flores200:dev[:200] (200 parallel segments)
+baseline   : English
+models     : gpt-4o, qwen2.5-7b
+
+gpt-4o
+  ----------------------------------------------------------------
+  Language       Tokens/seg  vs base  $/1k seg  Ctx holds  Ctx left
+  ----------------------------------------------------------------
+  English              31.4  baseline    $0.079       4.1k        --
+  Japanese             42.8    1.36x     $0.107       3.0k       73%
+  Hindi                68.2    2.17x     $0.171       1.9k       46%
+  Tamil                94.6    3.01x     $0.237       1.4k       33%
+
+Findings
+------------------------------------------------------------------
+* Tamil costs 3.01x more than English on gpt-4o for the same meaning (+201% spend).
+* Tamil users get 33% of the context room English users get on gpt-4o -- 67% less.
+  Size chunks and history buffers against this, not against English.
+```
+
+*(Illustrative output — run it against your own languages and models.)*
+
+### The call that prevents bugs
+
+```python
+ctx = polycost.effective_context("gpt-4o", ["en", "hi", "ta"])
+ctx["ta"]["shrinkage_pct"]   # how much context room Tamil users lose
+```
+
+Use this to size chunkers, few-shot blocks and history buffers **per language**
+instead of once in English.
+
+### Bring your own text
+
+Measuring your real product copy beats measuring news sentences:
+
+```python
+corpus = polycost.from_texts([
+    {"en": "Your account is locked.", "hi": "आपका खाता लॉक है।"},
+    {"en": "Reset your password.",    "hi": "अपना पासवर्ड रीसेट करें।"},
+])
+result = polycost.audit(["en", "hi"], ["gpt-4o"], corpus=corpus)
+```
+
+### CLI
+
+```bash
+polycost audit --languages en,hi,ta,ja --models gpt-4o,qwen2.5-7b
+polycost context --model gpt-4o --languages en,hi,ta
+polycost models
+```
+
+`--format json` and `--format csv` are available for piping into dashboards.
+
+## Install options
+
+| Extra | Unlocks |
+|---|---|
+| `polycost[openai]` | OpenAI-family tokenizers via `tiktoken` (exact) |
+| `polycost[hf]` | Open-weight tokenizers via `transformers` (exact) |
+| `polycost[flores]` | FLORES-200 parallel corpus — **needed for real numbers** |
+| `polycost[all]` | everything |
+
+Bare `pip install polycost` has zero dependencies and runs on a bundled
+single-segment sample, which is enough to smoke test the install and nothing
+more. Any result computed from it is stamped `illustrative_only` and the report
+says so in capital letters.
+
+## Method
+
+Every number is a comparison of **the same meaning** across languages, so
+measurement requires a parallel corpus. The default is
+[FLORES-200](https://github.com/facebookresearch/flores) (professionally
+translated, 200+ languages, CC-BY-SA 4.0).
+
+Metrics are anchored on the **parallel segment**, not the word. The conventional
+tokenizer metric is fertility — tokens per whitespace-delimited word — which is
+undefined for Japanese, Chinese and Thai, where whitespace does not mark word
+boundaries. Tokens per segment is well defined for every writing system.
+
+| Metric | Meaning |
+|---|---|
+| `tokens_per_segment` | tokens to express one unit of meaning |
+| `token_multiplier` | tokens relative to the baseline language |
+| `chars_per_token` | compression; higher = denser packing |
+| `cost_in_per_1k_segments` | input spend per 1000 segments, at listed prices |
+| `effective_context_segments` | segments of real content the window holds |
+| `context_retention` | share of the baseline's usable context |
+
+## Honest limits
+
+- **Prices go stale.** The table carries a `PRICING_SNAPSHOT` date and the
+  report warns when it is over 90 days old. Override with
+  `ModelSpec.with_price()`.
+- **Some providers publish no tokenizer.** Anthropic and Google models get exact
+  context and price analysis, but token counts are proxied through a documented
+  stand-in and flagged `~` in the report and `exact_tokenization=False` in the
+  data. Do not quote proxied counts as measurements.
+- **Latency is a first-order estimate.** It assumes decode time is linear in
+  output tokens and ignores prefill, batching and network.
+- **FLORES is news-domain text.** Your product copy may tokenize differently.
+  Use `from_texts()` when accuracy matters.
+- **Gated tokenizers.** Llama and Gemma repos need `huggingface-cli login` and
+  access approval; without it those models are skipped with a warning rather
+  than failing the audit.
+
+## Background
+
+- Petrov et al., [Language Model Tokenizers Introduce Unfairness Between Languages](https://arxiv.org/abs/2305.15425), NeurIPS 2023
+- [The Token Tax: Systematic Bias in Multilingual Tokenization](https://arxiv.org/pdf/2509.05486)
+- [Tokenizer Tax Across 25 European Languages](https://arxiv.org/pdf/2605.24718)
+- [Measuring the Tokenization Premium](https://arxiv.org/html/2608.09046)
+
+## License
+
+Apache-2.0
