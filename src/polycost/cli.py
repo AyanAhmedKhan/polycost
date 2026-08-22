@@ -15,6 +15,7 @@ import warnings
 from . import __version__
 from .audit import audit, effective_context
 from .corpus import CorpusUnavailable
+from .gemini import GeminiClient, GeminiError, register_gemini_models
 from .ollama import (
     CLOUD_BASE_URL,
     OllamaClient,
@@ -70,24 +71,29 @@ def _build_parser() -> argparse.ArgumentParser:
     p_models.add_argument("--ollama", action="store_true",
                           help="also list models available from an Ollama endpoint")
     p_models.add_argument("--ollama-url", default=CLOUD_BASE_URL)
+    p_models.add_argument("--gemini", action="store_true",
+                          help="also list Gemini models your API key can count tokens with")
     return parser
 
 
-def _prepare_ollama(models: list[str], base_url: str) -> None:
-    """Register any ``ollama/<model>`` names so audit() can resolve them.
+def _prepare_remote(models: list[str], base_url: str) -> None:
+    """Register any ``ollama/*`` or ``gemini/*`` names so audit() resolves them.
 
-    Lets the user write ``--models ollama/kimi-k3`` without a separate
+    Lets the user write ``--models gemini/gemini-2.5-flash`` without a separate
     discovery step.
     """
-    wanted = [m.removeprefix("ollama/") for m in models if m.startswith("ollama/")]
-    if not wanted:
-        return
-    set_default_client(OllamaClient(base_url=base_url))
-    register_cloud_models(wanted, base_url=base_url)
+    ollama_models = [m.removeprefix("ollama/") for m in models if m.startswith("ollama/")]
+    if ollama_models:
+        set_default_client(OllamaClient(base_url=base_url))
+        register_cloud_models(ollama_models, base_url=base_url)
+
+    gemini_models = [m.removeprefix("gemini/") for m in models if m.startswith("gemini/")]
+    if gemini_models:
+        register_gemini_models(gemini_models)
 
 
 def _cmd_audit(args) -> int:
-    _prepare_ollama(args.models, args.ollama_url)
+    _prepare_remote(args.models, args.ollama_url)
     kwargs = {"limit": args.limit} if args.source in ("auto", "flores") else {}
     result = audit(
         args.languages, args.models,
@@ -103,7 +109,7 @@ def _cmd_audit(args) -> int:
 
 
 def _cmd_context(args) -> int:
-    _prepare_ollama([args.model], args.ollama_url)
+    _prepare_remote([args.model], args.ollama_url)
     kwargs = {"limit": args.limit} if args.source in ("auto", "flores") else {}
     ctx = effective_context(
         args.model, args.languages,
@@ -128,6 +134,8 @@ def _cmd_context(args) -> int:
 def _cmd_models(args) -> int:
     if getattr(args, "ollama", False):
         return _list_ollama(args.ollama_url)
+    if getattr(args, "gemini", False):
+        return _list_gemini()
     age = snapshot_age_days()
     print(f"Price snapshot: {PRICING_SNAPSHOT.isoformat()} ({age} days old)")
     if age > 90:
@@ -162,6 +170,28 @@ def _list_ollama(base_url: str) -> int:
     return 0
 
 
+def _list_gemini() -> int:
+    client = GeminiClient()
+    if not client.api_key:
+        print("No Gemini API key found.", file=sys.stderr)
+        print("Create one at https://aistudio.google.com/apikey, then:", file=sys.stderr)
+        print("  setx GEMINI_API_KEY <your-key>      # Windows, new shells", file=sys.stderr)
+        print("  export GEMINI_API_KEY=<your-key>    # bash/zsh", file=sys.stderr)
+        return 1
+
+    models = client.list_models()
+    print(f"{len(models)} Gemini models support countTokens\n")
+    print(f"  {'Model':<40} {'Input limit':>13}")
+    print("  " + "-" * 54)
+    for m in models:
+        limit = f"{m['input_token_limit']:,}" if m["input_token_limit"] else "unknown"
+        print(f"  gemini/{m['name']:<33} {limit:>13}")
+    if models:
+        print("\nUse any of these directly, e.g.:")
+        print(f"  polycost audit --languages en,hi,ta --models gemini/{models[0]['name']}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     handler = {"audit": _cmd_audit, "context": _cmd_context, "models": _cmd_models}[args.command]
@@ -170,7 +200,14 @@ def main(argv: list[str] | None = None) -> int:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
             return handler(args)
-    except (CorpusUnavailable, OllamaError, KeyError, ValueError, RuntimeError) as exc:
+    except (
+        CorpusUnavailable,
+        OllamaError,
+        GeminiError,
+        KeyError,
+        ValueError,
+        RuntimeError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

@@ -88,6 +88,9 @@ def _counter_for(spec: ModelSpec) -> Callable[[str], int]:
     if spec.tokenizer_kind == "ollama":
         assert spec.tokenizer_id is not None
         return _load_ollama(spec.tokenizer_id)
+    if spec.tokenizer_kind == "gemini":
+        assert spec.tokenizer_id is not None
+        return _load_gemini(spec.tokenizer_id)
     raise TokenizerUnavailable(f"no tokenizer backend for {spec.name!r}")
 
 
@@ -103,6 +106,16 @@ def _load_ollama(model_id: str):
         return OllamaCounter(get_default_client(), model_id)
     except OllamaError as exc:
         raise TokenizerUnavailable(f"Ollama backend unavailable for {model_id!r}: {exc}") from exc
+
+
+def _load_gemini(model_id: str):
+    """Counter backed by the Gemini countTokens endpoint."""
+    from .gemini import GeminiCounter, GeminiError, get_default_client
+
+    try:
+        return GeminiCounter(get_default_client(), model_id)
+    except GeminiError as exc:
+        raise TokenizerUnavailable(f"Gemini backend unavailable for {model_id!r}: {exc}") from exc
 
 
 def count_texts(counter: Callable[[str], int], texts: list[str]) -> int:
@@ -138,8 +151,10 @@ def available_backends() -> dict[str, bool]:
         except ImportError:
             out[name] = False
 
+    from .gemini import has_credentials
     from .ollama import get_default_client
 
     client = get_default_client()
     out["ollama"] = bool(client.api_key) or not client.is_cloud
+    out["gemini"] = has_credentials()
     return out

@@ -90,6 +90,39 @@ corpus = polycost.from_texts([
 result = polycost.audit(["en", "hi"], ["gpt-4o"], corpus=corpus)
 ```
 
+### Gemini
+
+Gemini publishes a real `countTokens` endpoint, so counts are exact with no
+inference and no calibration guesswork. `GET /v1beta/models` also reports
+`inputTokenLimit`, so context windows come from the API rather than a table
+that goes stale.
+
+Get a key from [AI Studio](https://aistudio.google.com/apikey) and put it in
+your environment -- never in source, never pasted into a chat:
+
+```bash
+export GEMINI_API_KEY=...          # bash/zsh
+setx GEMINI_API_KEY ...            # Windows, applies to new shells
+```
+
+```bash
+polycost models --gemini
+polycost audit --languages en,hi,ta --models gemini/gemini-2.5-flash
+```
+
+The key is sent in the `x-goog-api-key` header rather than the `?key=` query
+parameter the docs show, so it stays out of proxy logs and shell history.
+`GOOGLE_API_KEY` works as a fallback.
+
+**A service-account JSON will not work here.** Those belong to Vertex AI, which
+is a different host and auth flow. This backend wants a plain AI Studio API
+key; a 403 says so explicitly.
+
+Gemini pricing is tiered and moves, so cost columns show `--` unless you supply
+your own rate via `ModelSpec.with_price()`. Token and context columns are exact.
+Free-tier limits can be as low as 10 requests/minute -- batching keeps a full
+audit to a few requests per language, and 429s are retried with backoff.
+
 ### Ollama Cloud
 
 Frontier open models — kimi-k3, deepseek-v4-pro, qwen3.5:397b, gemma4, mistral-large-3
@@ -146,7 +179,7 @@ polycost models --ollama
 | `polycost[openai]` | OpenAI-family tokenizers via `tiktoken` (exact) |
 | `polycost[hf]` | Open-weight tokenizers via `transformers` (exact) |
 | `polycost[flores]` | FLORES-200 parallel corpus — **needed for real numbers** |
-| *(none)* | Ollama Cloud / local — stdlib HTTP, no extra needed |
+| *(none)* | Gemini and Ollama — stdlib HTTP, no extra needed |
 | `polycost[all]` | everything |
 
 Bare `pip install polycost` has zero dependencies and runs on a bundled
@@ -180,10 +213,11 @@ boundaries. Tokens per segment is well defined for every writing system.
 - **Prices go stale.** The table carries a `PRICING_SNAPSHOT` date and the
   report warns when it is over 90 days old. Override with
   `ModelSpec.with_price()`.
-- **Some providers publish no tokenizer.** Anthropic and Google models get exact
+- **Some providers publish no tokenizer.** Anthropic models get exact
   context and price analysis, but token counts are proxied through a documented
   stand-in and flagged `~` in the report and `exact_tokenization=False` in the
-  data. Do not quote proxied counts as measurements.
+  data. Do not quote proxied counts as measurements. Gemini is *not* in this
+  category -- with a key its counts are exact.
 - **Latency is a first-order estimate.** It assumes decode time is linear in
   output tokens and ignores prefill, batching and network.
 - **FLORES is news-domain text.** Your product copy may tokenize differently.

@@ -27,6 +27,12 @@ from .corpus import (
     load_sample,
     register_language,
 )
+from .gemini import (
+    GeminiAuthError,
+    GeminiClient,
+    GeminiError,
+    register_gemini_models,
+)
 from .ollama import (
     OllamaAuthError,
     OllamaClient,
@@ -68,6 +74,11 @@ __all__ = [
     "register_model",
     "PRICING_SNAPSHOT",
     "snapshot_age_days",
+    # gemini
+    "register_gemini_models",
+    "GeminiClient",
+    "GeminiError",
+    "GeminiAuthError",
     # ollama
     "register_cloud_models",
     "OllamaClient",

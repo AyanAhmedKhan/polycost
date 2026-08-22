@@ -30,12 +30,24 @@ import urllib.error
 import urllib.request
 from typing import Any
 
+from .counters import BATCH_SEPARATOR, CalibratedCounter
+
+__all__ = [
+    "BATCH_SEPARATOR",
+    "CLOUD_BASE_URL",
+    "DEFAULT_CONTEXT_WINDOW",
+    "LOCAL_BASE_URL",
+    "OllamaAuthError",
+    "OllamaClient",
+    "OllamaCounter",
+    "OllamaError",
+    "get_default_client",
+    "register_cloud_models",
+    "set_default_client",
+]
+
 CLOUD_BASE_URL = "https://ollama.com"
 LOCAL_BASE_URL = "http://localhost:11434"
-
-#: Joined between batched segments. A bare newline is one token nearly
-#: everywhere, which keeps the correction small.
-BATCH_SEPARATOR = "\n"
 
 #: Conservative default when a model does not report its context length.
 DEFAULT_CONTEXT_WINDOW = 8192
@@ -174,12 +186,12 @@ class OllamaClient:
         return int(count)
 
 
-class OllamaCounter:
-    """Counts tokens for one model, calibrating away fixed overhead.
+class OllamaCounter(CalibratedCounter):
+    """Counts tokens for one Ollama model.
 
-    Callable like every other polycost counter, with an extra
-    :meth:`count_total` that batches -- which is what makes a 200-segment
-    corpus affordable over the network.
+    All the calibration and batching lives in
+    :class:`~polycost.counters.CalibratedCounter`; this only knows how to ask
+    Ollama for one raw number.
     """
 
     def __init__(
@@ -189,57 +201,12 @@ class OllamaCounter:
         batch: bool = True,
         batch_size: int = 50,
     ) -> None:
+        super().__init__(batch=batch, batch_size=batch_size)
         self.client = client
         self.model = model
-        self.batch = batch
-        self.batch_size = batch_size
-        self._overhead: int | None = None
-        self._separator_cost: int | None = None
-        self._cache: dict[str, int] = {}
 
-    def _calibrate(self) -> None:
-        """Measure fixed per-request overhead and separator cost, once."""
-        if self._overhead is not None:
-            return
-        try:
-            self._overhead = self.client._prompt_tokens(self.model, "")
-        except OllamaError:
-            # Some backends reject an empty prompt; assume no overhead and
-            # accept a possible constant offset rather than failing outright.
-            self._overhead = 0
-        sep_raw = self.client._prompt_tokens(self.model, BATCH_SEPARATOR)
-        self._separator_cost = max(0, sep_raw - self._overhead)
-
-    def __call__(self, text: str) -> int:
-        if text in self._cache:
-            return self._cache[text]
-        self._calibrate()
-        assert self._overhead is not None
-        n = max(0, self.client._prompt_tokens(self.model, text) - self._overhead)
-        self._cache[text] = n
-        return n
-
-    def count_total(self, texts: list[str]) -> int:
-        """Total tokens across ``texts``.
-
-        Batched by default: one request per ``batch_size`` segments instead of
-        one per segment.
-        """
-        if not texts:
-            return 0
-        self._calibrate()
-        assert self._overhead is not None and self._separator_cost is not None
-
-        if not self.batch:
-            return sum(self(t) for t in texts)
-
-        total = 0
-        for start in range(0, len(texts), self.batch_size):
-            chunk = texts[start : start + self.batch_size]
-            joined = BATCH_SEPARATOR.join(chunk)
-            raw = self.client._prompt_tokens(self.model, joined)
-            total += raw - self._overhead - (len(chunk) - 1) * self._separator_cost
-        return max(0, total)
+    def _raw_count(self, text: str) -> int:
+        return self.client._prompt_tokens(self.model, text)
 
 
 def register_cloud_models(
