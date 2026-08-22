@@ -15,6 +15,13 @@ import warnings
 from . import __version__
 from .audit import audit, effective_context
 from .corpus import CorpusUnavailable
+from .ollama import (
+    CLOUD_BASE_URL,
+    OllamaClient,
+    OllamaError,
+    register_cloud_models,
+    set_default_client,
+)
 from .pricing import PRICING_SNAPSHOT, list_models, snapshot_age_days
 from .report import language_name
 
@@ -45,6 +52,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--limit", type=int, default=200,
                          help="max parallel segments to measure (default: 200)")
     p_audit.add_argument("--format", default="text", choices=["text", "json", "csv"])
+    p_audit.add_argument("--ollama-url", default=CLOUD_BASE_URL,
+                         help="Ollama endpoint for ollama/* models "
+                              "(default: cloud; use http://localhost:11434 for local)")
 
     p_ctx = sub.add_parser("context", help="effective context window per language")
     p_ctx.add_argument("--model", required=True)
@@ -53,12 +63,31 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ctx.add_argument("--source", default="auto", choices=["auto", "flores", "sample"])
     p_ctx.add_argument("--limit", type=int, default=200)
     p_ctx.add_argument("--format", default="text", choices=["text", "json"])
+    p_ctx.add_argument("--ollama-url", default=CLOUD_BASE_URL,
+                       help="Ollama endpoint for ollama/* models")
 
-    sub.add_parser("models", help="list registered models and price snapshot date")
+    p_models = sub.add_parser("models", help="list registered models and price snapshot date")
+    p_models.add_argument("--ollama", action="store_true",
+                          help="also list models available from an Ollama endpoint")
+    p_models.add_argument("--ollama-url", default=CLOUD_BASE_URL)
     return parser
 
 
+def _prepare_ollama(models: list[str], base_url: str) -> None:
+    """Register any ``ollama/<model>`` names so audit() can resolve them.
+
+    Lets the user write ``--models ollama/kimi-k3`` without a separate
+    discovery step.
+    """
+    wanted = [m.removeprefix("ollama/") for m in models if m.startswith("ollama/")]
+    if not wanted:
+        return
+    set_default_client(OllamaClient(base_url=base_url))
+    register_cloud_models(wanted, base_url=base_url)
+
+
 def _cmd_audit(args) -> int:
+    _prepare_ollama(args.models, args.ollama_url)
     kwargs = {"limit": args.limit} if args.source in ("auto", "flores") else {}
     result = audit(
         args.languages, args.models,
@@ -74,6 +103,7 @@ def _cmd_audit(args) -> int:
 
 
 def _cmd_context(args) -> int:
+    _prepare_ollama([args.model], args.ollama_url)
     kwargs = {"limit": args.limit} if args.source in ("auto", "flores") else {}
     ctx = effective_context(
         args.model, args.languages,
@@ -95,7 +125,9 @@ def _cmd_context(args) -> int:
     return 0
 
 
-def _cmd_models(_args) -> int:
+def _cmd_models(args) -> int:
+    if getattr(args, "ollama", False):
+        return _list_ollama(args.ollama_url)
     age = snapshot_age_days()
     print(f"Price snapshot: {PRICING_SNAPSHOT.isoformat()} ({age} days old)")
     if age > 90:
@@ -115,6 +147,21 @@ def _cmd_models(_args) -> int:
     return 0
 
 
+def _list_ollama(base_url: str) -> int:
+    client = OllamaClient(base_url=base_url)
+    models = client.list_models()
+    print(f"{len(models)} models at {base_url}\n")
+    for m in models:
+        print(f"  ollama/{m}")
+    if models:
+        print("\nUse any of these directly, e.g.:")
+        print(f"  polycost audit --languages en,hi,ta --models ollama/{models[0]}")
+    if client.is_cloud and not client.api_key:
+        print("\nNote: listing is public, but auditing needs OLLAMA_API_KEY.")
+        print("Create one at https://ollama.com/settings/keys")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     handler = {"audit": _cmd_audit, "context": _cmd_context, "models": _cmd_models}[args.command]
@@ -123,7 +170,7 @@ def main(argv: list[str] | None = None) -> int:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", UserWarning)
             return handler(args)
-    except (CorpusUnavailable, KeyError, ValueError, RuntimeError) as exc:
+    except (CorpusUnavailable, OllamaError, KeyError, ValueError, RuntimeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

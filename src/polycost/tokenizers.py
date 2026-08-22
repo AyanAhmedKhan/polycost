@@ -85,17 +85,51 @@ def _counter_for(spec: ModelSpec) -> Callable[[str], int]:
     if spec.tokenizer_kind == "hf":
         assert spec.tokenizer_id is not None
         return _load_hf(spec.tokenizer_id)
+    if spec.tokenizer_kind == "ollama":
+        assert spec.tokenizer_id is not None
+        return _load_ollama(spec.tokenizer_id)
     raise TokenizerUnavailable(f"no tokenizer backend for {spec.name!r}")
+
+
+def _load_ollama(model_id: str):
+    """Counter backed by an Ollama server.
+
+    Not cached here: the counter carries its own calibration and result cache,
+    and it is cheap to construct.
+    """
+    from .ollama import OllamaCounter, OllamaError, get_default_client
+
+    try:
+        return OllamaCounter(get_default_client(), model_id)
+    except OllamaError as exc:
+        raise TokenizerUnavailable(f"Ollama backend unavailable for {model_id!r}: {exc}") from exc
+
+
+def count_texts(counter: Callable[[str], int], texts: list[str]) -> int:
+    """Total tokens across ``texts``, using batching when the counter offers it.
+
+    Network-backed counters expose ``count_total`` so a corpus costs a handful
+    of requests instead of one per segment; local tokenizers just sum.
+    """
+    batched = getattr(counter, "count_total", None)
+    if callable(batched):
+        return batched(texts)
+    return sum(counter(t) for t in texts)
 
 
 def count_tokens(texts: list[str], model: str | ModelSpec) -> tuple[int, bool]:
     """Total tokens across ``texts``. Returns ``(total, is_exact)``."""
     counter, exact = get_counter(model)
-    return sum(counter(t) for t in texts), exact
+    return count_texts(counter, texts), exact
 
 
 def available_backends() -> dict[str, bool]:
-    """Which optional tokenizer backends are importable right now."""
+    """Which tokenizer backends are usable right now.
+
+    ``ollama`` needs no import -- it is stdlib HTTP -- but it does need
+    credentials for the cloud endpoint, so it reports readiness rather than
+    importability.
+    """
     out = {}
     for name, mod in (("tiktoken", "tiktoken"), ("transformers", "transformers")):
         try:
@@ -103,4 +137,9 @@ def available_backends() -> dict[str, bool]:
             out[name] = True
         except ImportError:
             out[name] = False
+
+    from .ollama import get_default_client
+
+    client = get_default_client()
+    out["ollama"] = bool(client.api_key) or not client.is_cloud
     return out

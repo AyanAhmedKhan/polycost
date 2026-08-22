@@ -90,12 +90,51 @@ corpus = polycost.from_texts([
 result = polycost.audit(["en", "hi"], ["gpt-4o"], corpus=corpus)
 ```
 
+### Ollama Cloud
+
+Frontier open models — kimi-k3, deepseek-v4-pro, qwen3.5:397b, gemma4, mistral-large-3
+— without gated Hugging Face repos or local weights:
+
+```bash
+polycost models --ollama                                    # browse the catalog (no key needed)
+export OLLAMA_API_KEY=...                                   # from ollama.com/settings/keys
+polycost audit --languages en,hi,ta --models ollama/kimi-k3
+```
+
+```python
+polycost.register_cloud_models(["qwen3.5:397b", "gemma4:31b"])
+polycost.audit(["en", "hi", "ta"], ["ollama/qwen3.5:397b", "ollama/gemma4:31b"])
+```
+
+Point it at a local server instead with `--ollama-url http://localhost:11434`
+(no API key required).
+
+**How it counts.** Ollama has no tokenizer endpoint — `/api/tokenize` has been
+requested since 2024 and [the PR](https://github.com/ollama/ollama/pull/12030)
+is still unmerged. So counts come from `prompt_eval_count` on a zero-generation
+`/api/generate` call, which uses the model's real tokenizer. Two corrections
+make that trustworthy:
+
+- **Calibration** — the empty prompt is measured once per model and its
+  overhead (BOS markers and the like) subtracted from every reading.
+- **Batching** — segments are joined into one request and the separator cost
+  subtracted, turning a 200-segment corpus into ~4 requests instead of 200.
+
+What remains is sub-token noise where BPE merges across a join. Because the
+same joining is applied to every language, it very largely cancels in the
+cross-language ratios polycost reports. Pass `batch=False` to spend the extra
+requests and remove it entirely.
+
+Cloud models carry no price data — Ollama publishes none in machine-readable
+form — so cost columns show `--` while token and context columns are exact.
+
 ### CLI
 
 ```bash
 polycost audit --languages en,hi,ta,ja --models gpt-4o,qwen2.5-7b
 polycost context --model gpt-4o --languages en,hi,ta
 polycost models
+polycost models --ollama
 ```
 
 `--format json` and `--format csv` are available for piping into dashboards.
@@ -107,6 +146,7 @@ polycost models
 | `polycost[openai]` | OpenAI-family tokenizers via `tiktoken` (exact) |
 | `polycost[hf]` | Open-weight tokenizers via `transformers` (exact) |
 | `polycost[flores]` | FLORES-200 parallel corpus — **needed for real numbers** |
+| *(none)* | Ollama Cloud / local — stdlib HTTP, no extra needed |
 | `polycost[all]` | everything |
 
 Bare `pip install polycost` has zero dependencies and runs on a bundled
@@ -150,7 +190,10 @@ boundaries. Tokens per segment is well defined for every writing system.
   Use `from_texts()` when accuracy matters.
 - **Gated tokenizers.** Llama and Gemma repos need `huggingface-cli login` and
   access approval; without it those models are skipped with a warning rather
-  than failing the audit.
+  than failing the audit. The Ollama backend sidesteps this entirely.
+- **Ollama counts cost network calls.** Each measurement is a real request to
+  a real model. Batching keeps a full audit to a few requests per language,
+  but it is not free the way a local tokenizer is.
 
 ## Background
 

@@ -27,6 +27,13 @@ from .corpus import (
     load_sample,
     register_language,
 )
+from .ollama import (
+    OllamaAuthError,
+    OllamaClient,
+    OllamaError,
+    register_cloud_models,
+    set_default_client,
+)
 from .pricing import (
     PRICING_SNAPSHOT,
     ModelSpec,
@@ -61,6 +68,12 @@ __all__ = [
     "register_model",
     "PRICING_SNAPSHOT",
     "snapshot_age_days",
+    # ollama
+    "register_cloud_models",
+    "OllamaClient",
+    "OllamaError",
+    "OllamaAuthError",
+    "set_default_client",
     # tokenizers
     "count_tokens",
     "available_backends",

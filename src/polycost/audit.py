@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 from .corpus import NO_WHITESPACE_SEGMENTATION, ParallelCorpus, load_corpus
 from .pricing import ModelSpec, get_model, snapshot_age_days
-from .tokenizers import TokenizerUnavailable, get_counter
+from .tokenizers import TokenizerUnavailable, count_texts, get_counter
 
 
 @dataclass(frozen=True)
@@ -234,7 +234,9 @@ def _measure_model(
     raw: dict[str, tuple[int, int]] = {}
     for lang in languages:
         texts = corpus.texts(lang)
-        raw[lang] = (sum(counter(t) for t in texts), sum(len(t) for t in texts))
+        # count_texts batches when the backend supports it, which turns a
+        # network-backed audit from one request per segment into a handful.
+        raw[lang] = (count_texts(counter, texts), sum(len(t) for t in texts))
 
     base_tps = raw[baseline][0] / n
     if base_tps == 0:
