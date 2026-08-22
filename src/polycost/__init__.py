@@ -49,6 +49,12 @@ from .pricing import (
     snapshot_age_days,
 )
 from .tokenizers import TokenizerUnavailable, available_backends, count_tokens
+from .vertex import (
+    VertexAuthError,
+    VertexClient,
+    VertexError,
+    register_vertex_models,
+)
 
 __version__ = "0.1.0"
 
@@ -79,6 +85,11 @@ __all__ = [
     "GeminiClient",
     "GeminiError",
     "GeminiAuthError",
+    # vertex
+    "register_vertex_models",
+    "VertexClient",
+    "VertexError",
+    "VertexAuthError",
     # ollama
     "register_cloud_models",
     "OllamaClient",

@@ -34,7 +34,16 @@ openai = ["tiktoken>=0.7"]
 hf = ["transformers>=4.40", "sentencepiece>=0.2"]
 # FLORES-200 parallel corpus, the recommended data source for real numbers.
 flores = ["datasets>=2.19"]
-all = ["tiktoken>=0.7", "transformers>=4.40", "sentencepiece>=0.2", "datasets>=2.19"]
+# Vertex AI via Google Cloud credentials. google-auth reads the key file;
+# polycost never opens it.
+vertex = ["google-auth>=2.30"]
+all = [
+    "tiktoken>=0.7",
+    "transformers>=4.40",
+    "sentencepiece>=0.2",
+    "datasets>=2.19",
+    "google-auth>=2.30",
+]
 dev = ["pytest>=8", "ruff>=0.6"]
 
 [project.urls]

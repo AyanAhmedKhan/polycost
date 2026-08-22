@@ -123,6 +123,38 @@ your own rate via `ModelSpec.with_price()`. Token and context columns are exact.
 Free-tier limits can be as low as 10 requests/minute -- batching keeps a full
 audit to a few requests per language, and 429s are retried with backoff.
 
+### Vertex AI (Google Cloud credentials)
+
+Same exact `countTokens` capability, reached with a service account instead of
+an API key -- the right path if your org issues GCP credentials rather than AI
+Studio keys.
+
+```bash
+pip install "polycost[vertex]"
+setx GOOGLE_APPLICATION_CREDENTIALS "C:\path	o\service-account.json"
+```
+
+```bash
+polycost audit --languages en,hi,ta --models vertex/gemini-2.5-flash
+polycost audit --languages en,hi --models vertex/gemini-2.5-pro --vertex-location europe-west4
+```
+
+**polycost never opens the key file.** `google-auth` locates it, signs the JWT,
+exchanges it for a short-lived access token and refreshes it. The private key
+stays between the file and that library -- nothing in polycost reads, logs or
+copies it, and a test enforces that by making any `open()` of the key file fail.
+
+Application Default Credentials work too, so `gcloud auth
+application-default login` is a valid alternative -- and the better one where
+available, since it leaves no long-lived secret on disk.
+
+The service account needs **Vertex AI User** (`roles/aiplatform.user`) and the
+Vertex AI API enabled on the project. A 403 says exactly that; a 404 tells you
+the model is not served in your chosen region.
+
+The project id comes from the credentials themselves, so `--vertex-project` is
+only needed to override it.
+
 ### Ollama Cloud
 
 Frontier open models — kimi-k3, deepseek-v4-pro, qwen3.5:397b, gemma4, mistral-large-3
@@ -179,6 +211,7 @@ polycost models --ollama
 | `polycost[openai]` | OpenAI-family tokenizers via `tiktoken` (exact) |
 | `polycost[hf]` | Open-weight tokenizers via `transformers` (exact) |
 | `polycost[flores]` | FLORES-200 parallel corpus — **needed for real numbers** |
+| `polycost[vertex]` | Vertex AI via Google Cloud credentials (`google-auth`) |
 | *(none)* | Gemini and Ollama — stdlib HTTP, no extra needed |
 | `polycost[all]` | everything |
 

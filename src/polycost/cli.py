@@ -25,6 +25,7 @@ from .ollama import (
 )
 from .pricing import PRICING_SNAPSHOT, list_models, snapshot_age_days
 from .report import language_name
+from .vertex import DEFAULT_LOCATION, VertexError, register_vertex_models
 
 
 def _csv_list(value: str) -> list[str]:
@@ -53,6 +54,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--limit", type=int, default=200,
                          help="max parallel segments to measure (default: 200)")
     p_audit.add_argument("--format", default="text", choices=["text", "json", "csv"])
+    p_audit.add_argument("--vertex-project", default=None,
+                       help="GCP project for vertex/* models "
+                            "(default: the credentials' own project)")
+    p_audit.add_argument("--vertex-location", default=DEFAULT_LOCATION,
+                       help=f"Vertex region (default: {DEFAULT_LOCATION})")
     p_audit.add_argument("--ollama-url", default=CLOUD_BASE_URL,
                          help="Ollama endpoint for ollama/* models "
                               "(default: cloud; use http://localhost:11434 for local)")
@@ -64,6 +70,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_ctx.add_argument("--source", default="auto", choices=["auto", "flores", "sample"])
     p_ctx.add_argument("--limit", type=int, default=200)
     p_ctx.add_argument("--format", default="text", choices=["text", "json"])
+    p_ctx.add_argument("--vertex-project", default=None,
+                       help="GCP project for vertex/* models "
+                            "(default: the credentials' own project)")
+    p_ctx.add_argument("--vertex-location", default=DEFAULT_LOCATION,
+                       help=f"Vertex region (default: {DEFAULT_LOCATION})")
     p_ctx.add_argument("--ollama-url", default=CLOUD_BASE_URL,
                        help="Ollama endpoint for ollama/* models")
 
@@ -76,7 +87,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _prepare_remote(models: list[str], base_url: str) -> None:
+def _prepare_remote(models: list[str], base_url: str, args=None) -> None:
     """Register any ``ollama/*`` or ``gemini/*`` names so audit() resolves them.
 
     Lets the user write ``--models gemini/gemini-2.5-flash`` without a separate
@@ -91,9 +102,17 @@ def _prepare_remote(models: list[str], base_url: str) -> None:
     if gemini_models:
         register_gemini_models(gemini_models)
 
+    vertex_models = [m.removeprefix("vertex/") for m in models if m.startswith("vertex/")]
+    if vertex_models:
+        register_vertex_models(
+            vertex_models,
+            project=getattr(args, "vertex_project", None),
+            location=getattr(args, "vertex_location", DEFAULT_LOCATION),
+        )
+
 
 def _cmd_audit(args) -> int:
-    _prepare_remote(args.models, args.ollama_url)
+    _prepare_remote(args.models, args.ollama_url, args)
     kwargs = {"limit": args.limit} if args.source in ("auto", "flores") else {}
     result = audit(
         args.languages, args.models,
@@ -109,7 +128,7 @@ def _cmd_audit(args) -> int:
 
 
 def _cmd_context(args) -> int:
-    _prepare_remote([args.model], args.ollama_url)
+    _prepare_remote([args.model], args.ollama_url, args)
     kwargs = {"limit": args.limit} if args.source in ("auto", "flores") else {}
     ctx = effective_context(
         args.model, args.languages,
@@ -204,6 +223,7 @@ def main(argv: list[str] | None = None) -> int:
         CorpusUnavailable,
         OllamaError,
         GeminiError,
+        VertexError,
         KeyError,
         ValueError,
         RuntimeError,

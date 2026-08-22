@@ -91,6 +91,9 @@ def _counter_for(spec: ModelSpec) -> Callable[[str], int]:
     if spec.tokenizer_kind == "gemini":
         assert spec.tokenizer_id is not None
         return _load_gemini(spec.tokenizer_id)
+    if spec.tokenizer_kind == "vertex":
+        assert spec.tokenizer_id is not None
+        return _load_vertex(spec.tokenizer_id)
     raise TokenizerUnavailable(f"no tokenizer backend for {spec.name!r}")
 
 
@@ -116,6 +119,16 @@ def _load_gemini(model_id: str):
         return GeminiCounter(get_default_client(), model_id)
     except GeminiError as exc:
         raise TokenizerUnavailable(f"Gemini backend unavailable for {model_id!r}: {exc}") from exc
+
+
+def _load_vertex(model_id: str):
+    """Counter backed by Vertex AI countTokens."""
+    from .vertex import VertexCounter, VertexError, get_default_client
+
+    try:
+        return VertexCounter(get_default_client(), model_id)
+    except VertexError as exc:
+        raise TokenizerUnavailable(f"Vertex backend unavailable for {model_id!r}: {exc}") from exc
 
 
 def count_texts(counter: Callable[[str], int], texts: list[str]) -> int:
@@ -157,4 +170,8 @@ def available_backends() -> dict[str, bool]:
     client = get_default_client()
     out["ollama"] = bool(client.api_key) or not client.is_cloud
     out["gemini"] = has_credentials()
+
+    from .vertex import has_credentials as vertex_has_credentials
+
+    out["vertex"] = vertex_has_credentials()
     return out
