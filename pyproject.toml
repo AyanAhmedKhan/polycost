@@ -18,7 +18,6 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: Apache Software License",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -49,6 +48,7 @@ dev = ["pytest>=8", "ruff>=0.6"]
 [project.urls]
 Homepage = "https://github.com/AyanAhmedKhan/polycost"
 Issues = "https://github.com/AyanAhmedKhan/polycost/issues"
+Repository = "https://github.com/AyanAhmedKhan/polycost"
 
 [project.scripts]
 polycost = "polycost.cli:main"
