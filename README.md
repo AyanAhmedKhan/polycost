@@ -46,27 +46,59 @@ print(result.report())
 ==================================================================
 polycost -- multilingual token, cost and context audit
 ==================================================================
-corpus     : flores200:dev[:200] (200 parallel segments)
+corpus     : flores200:dev[:100] (100 parallel segments)
 baseline   : English
-models     : gpt-4o, qwen2.5-7b
+models     : vertex/gemini-2.5-flash, gpt-4o, gpt-3.5-turbo
+
+vertex/gemini-2.5-flash
+  ----------------------------------------------------------------
+  Language     Tokens/seg   vs base  $/1k seg  Ctx holds  Ctx left
+  ----------------------------------------------------------------
+  English            28.7  baseline        --      36.5k        --
+  Japanese           36.5     1.27x        --      28.7k       79%
+  Hindi              37.6     1.31x        --      27.9k       76%
+  Tamil              43.1     1.50x        --      24.3k       67%
 
 gpt-4o
   ----------------------------------------------------------------
-  Language       Tokens/seg  vs base  $/1k seg  Ctx holds  Ctx left
+  Language     Tokens/seg   vs base  $/1k seg  Ctx holds  Ctx left
   ----------------------------------------------------------------
-  English              31.4  baseline    $0.079       4.1k        --
-  Japanese             42.8    1.36x     $0.107       3.0k       73%
-  Hindi                68.2    2.17x     $0.171       1.9k       46%
-  Tamil                94.6    3.01x     $0.237       1.4k       33%
+  English            28.1  baseline    $0.070       4.6k        --
+  Hindi              44.3     1.58x    $0.111       2.9k       63%
+  Japanese           47.8     1.70x    $0.119       2.7k       59%
+  Tamil              55.9     1.99x    $0.140       2.3k       50%
+
+gpt-3.5-turbo
+  ----------------------------------------------------------------
+  Language     Tokens/seg   vs base  $/1k seg  Ctx holds  Ctx left
+  ----------------------------------------------------------------
+  English            28.3  baseline    $0.014        580        --
+  Japanese           64.8     2.29x    $0.032        253       44%
+  Hindi             131.9     4.67x    $0.066        124       21%
+  Tamil             207.9     7.36x    $0.104         79       14%
 
 Findings
 ------------------------------------------------------------------
-* Tamil costs 3.01x more than English on gpt-4o for the same meaning (+201% spend).
-* Tamil users get 33% of the context room English users get on gpt-4o -- 67% less.
+* Tamil costs 7.36x more than English on gpt-3.5-turbo for the same meaning (+636% spend).
+* Tamil users get 14% of the context room English users get on gpt-3.5-turbo -- 86% less.
   Size chunks and history buffers against this, not against English.
+* Cheapest model per language -- Hindi: vertex/gemini-2.5-flash (1.31x);
+  Tamil: vertex/gemini-2.5-flash (1.50x); Japanese: vertex/gemini-2.5-flash (1.27x).
 ```
 
-*(Illustrative output — run it against your own languages and models.)*
+Real output, measured on 100 FLORES-200 parallel segments. Three things fall
+out of it that you cannot get from a token counter:
+
+- **The tokenizer matters more than the price list.** Tamil costs 7.36x on
+  `cl100k_base` and 1.50x on Gemini. Same text, same meaning, ~5x difference in
+  spend driven purely by tokenizer choice.
+- **Context collapses quietly.** Tamil users get 14% of the context room English
+  users get on gpt-3.5-turbo. Nothing errors -- history just silently truncates
+  sooner for them.
+- **The cheapest model is language-dependent.** Gemini wins every non-English
+  language here; it would not have shown up in an English-only comparison.
+
+
 
 ### The call that prevents bugs
 

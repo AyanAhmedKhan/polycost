@@ -43,7 +43,11 @@ FLORES_CODES: dict[str, str] = {
 #: parallel segments instead of words.
 NO_WHITESPACE_SEGMENTATION = frozenset({"ja", "zh", "th", "lo", "km", "my"})
 
-DEFAULT_FLORES_DATASET = "Muennighoff/flores200"
+#: Verified loadable with datasets 5.x on 2026-08-22. Note that
+#: ``Muennighoff/flores200`` is script-based and no longer loads (datasets
+#: dropped script support), and ``openlanguagedata/flores_plus`` -- the
+#: official successor -- is gated and needs a Hub login plus accepted terms.
+DEFAULT_FLORES_DATASET = "facebook/flores"
 
 
 class CorpusUnavailable(RuntimeError):
@@ -146,7 +150,10 @@ def load_flores(
             ds = load_dataset(dataset, code, split=split)
         except Exception as exc:
             raise CorpusUnavailable(
-                f"could not load {dataset}/{code} split={split}: {exc}"
+                f"could not load {dataset}/{code} split={split}: {exc}. "
+                "If this is a script-support or gating error, try another "
+                "mirror via dataset=, e.g. 'openlanguagedata/flores_plus' "
+                "(gated: needs `huggingface-cli login` and accepted terms)."
             ) from exc
         rows = ds["sentence"] if "sentence" in ds.column_names else ds[ds.column_names[0]]
         per_lang[lang] = list(rows if limit is None else rows[:limit])
