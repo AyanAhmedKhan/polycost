@@ -56,10 +56,20 @@ class ModelSpec:
 
 
 # Open-weight tokenizers are exact: we load the real tokenizer from the Hub.
-# Hosted models split into those with a public tokenizer (OpenAI, via tiktoken)
-# and those without (Anthropic, Google), which are marked approximate.
+# Hosted models split into those with a public tokenizer (OpenAI up to GPT-5.6,
+# via tiktoken) and those without (GPT-6, Anthropic), which are marked approximate.
 _MODELS: dict[str, ModelSpec] = {
     # --- OpenAI: exact tokenization via tiktoken ------------------------------
+    # Requests over 272,000 input tokens cost more; these are the standard rates.
+    "gpt-5.6-sol": ModelSpec(
+        "gpt-5.6-sol", "openai", 1_050_000, "tiktoken", "o200k_base", 5.00, 30.00
+    ),
+    "gpt-5.6-terra": ModelSpec(
+        "gpt-5.6-terra", "openai", 1_050_000, "tiktoken", "o200k_base", 2.00, 12.00
+    ),
+    "gpt-5.6-luna": ModelSpec(
+        "gpt-5.6-luna", "openai", 1_050_000, "tiktoken", "o200k_base", 0.20, 1.20
+    ),
     # Shuts down 2027-01-14, along with gpt-4o-mini.
     "gpt-4o": ModelSpec(
         "gpt-4o", "openai", 128_000, "tiktoken", "o200k_base", 2.50, 10.00
@@ -85,6 +95,41 @@ _MODELS: dict[str, ModelSpec] = {
         "mistral-7b", "open", 32_768, "hf", "mistralai/Mistral-7B-v0.3"
     ),
     # --- No public tokenizer: context and price are exact, counts are proxied -
+    # tiktoken 0.14 maps no GPT-6 model to an encoding, so counts are proxied.
+    # Requests over 272,000 input tokens cost more; these are the standard rates.
+    "gpt-6.3-astra": ModelSpec(
+        "gpt-6.3-astra", "openai", 1_050_000, None, None, 8.00, 40.00,
+        proxy_for_tokenization="gpt-4o",
+    ),
+    "gpt-6.2-sol": ModelSpec(
+        "gpt-6.2-sol", "openai", 1_050_000, None, None, 2.00, 10.00,
+        proxy_for_tokenization="gpt-4o",
+    ),
+    "gpt-6.1-terra": ModelSpec(
+        "gpt-6.1-terra", "openai", 1_050_000, None, None, 1.00, 5.00,
+        proxy_for_tokenization="gpt-4o",
+    ),
+    "gpt-6-luna": ModelSpec(
+        "gpt-6-luna", "openai", 1_050_000, None, None, 0.10, 0.50,
+        proxy_for_tokenization="gpt-4o",
+    ),
+    "claude-fable-5.2": ModelSpec(
+        "claude-fable-5.2", "anthropic", 1_000_000, None, None, 8.00, 40.00,
+        proxy_for_tokenization="gpt-4o",
+    ),
+    "claude-opus-5.6": ModelSpec(
+        "claude-opus-5.6", "anthropic", 1_000_000, None, None, 4.00, 20.00,
+        proxy_for_tokenization="gpt-4o",
+    ),
+    "claude-sonnet-5.6": ModelSpec(
+        "claude-sonnet-5.6", "anthropic", 1_000_000, None, None, 2.00, 10.00,
+        proxy_for_tokenization="gpt-4o",
+    ),
+    # Rates for prompts up to 100,000 tokens; longer prompts cost 0.50 / 2.50.
+    "claude-haiku-5.5": ModelSpec(
+        "claude-haiku-5.5", "anthropic", 1_000_000, None, None, 0.10, 0.50,
+        proxy_for_tokenization="gpt-4o",
+    ),
     # Retired 2026-11-30 except on Amazon Bedrock; last published price.
     "claude-sonnet-4.5": ModelSpec(
         "claude-sonnet-4.5", "anthropic", 200_000, None, None, 3.00, 15.00,

@@ -282,10 +282,15 @@ boundaries. Tokens per segment is well defined for every writing system.
 - **Prices go stale.** The table carries a `PRICING_SNAPSHOT` date and the
   report warns when it is over 90 days old. Override with
   `ModelSpec.with_price()`.
-- **Some providers publish no tokenizer.** Anthropic models get exact
+- **Listed prices are the standard rates.** Some models charge more for long
+  prompts: GPT-5.6 and GPT-6 above 272,000 input tokens, `claude-haiku-5.5` above
+  100,000. Those higher rates are not modelled.
+- **Some models have no public tokenizer.** Anthropic and GPT-6 models get exact
   context and price analysis, but token counts are proxied through a documented
   stand-in and flagged `~` in the report and `exact_tokenization=False` in the
-  data. Do not quote proxied counts as measurements. Gemini is *not* in this
+  data. Do not quote proxied counts as measurements. Anthropic says its 4.7 and
+  later models produce about 30% more tokens than its earlier ones for the same
+  text, so expect proxied costs for those to run low. Gemini is *not* in this
   category -- with a key its counts are exact.
 - **Latency is a first-order estimate.** It assumes decode time is linear in
   output tokens and ignores prefill, batching and network.
