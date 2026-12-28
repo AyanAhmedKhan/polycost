@@ -98,7 +98,7 @@ def snapshot_age_days(today: _dt.date | None = None) -> int:
     """Days since the price table was last verified."""
     # A calendar date is the right granularity here; tz-aware datetimes would
     # add precision the comparison cannot use.
-    return ((today or _dt.date.today()) - PRICING_SNAPSHOT).days  # noqa: DTZ011
+    return ((today or _dt.date.today()) - PRICING_SNAPSHOT).days
 
 
 def get_model(name: str) -> ModelSpec:
