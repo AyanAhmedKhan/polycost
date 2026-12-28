@@ -232,6 +232,7 @@ polycost audit --languages en,hi,ta,ja --models gpt-4o,qwen2.5-7b
 polycost context --model gpt-4o --languages en,hi,ta
 polycost models
 polycost models --ollama
+polycost developer          # who wrote this
 ```
 
 `--format json` and `--format csv` are available for piping into dashboards.

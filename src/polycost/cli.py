@@ -15,6 +15,7 @@ import warnings
 from . import __version__
 from .audit import audit, effective_context
 from .corpus import CorpusUnavailable
+from .developer import DEVELOPER
 from .gemini import GeminiClient, GeminiError, register_gemini_models
 from .ollama import (
     CLOUD_BASE_URL,
@@ -84,6 +85,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_models.add_argument("--ollama-url", default=CLOUD_BASE_URL)
     p_models.add_argument("--gemini", action="store_true",
                           help="also list Gemini models your API key can count tokens with")
+
+    sub.add_parser("developer", help="about the person who wrote polycost")
     return parser
 
 
@@ -150,6 +153,11 @@ def _cmd_context(args) -> int:
     return 0
 
 
+def _cmd_developer(args) -> int:
+    print(DEVELOPER, end="")
+    return 0
+
+
 def _cmd_models(args) -> int:
     if getattr(args, "ollama", False):
         return _list_ollama(args.ollama_url)
@@ -213,7 +221,12 @@ def _list_gemini() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
-    handler = {"audit": _cmd_audit, "context": _cmd_context, "models": _cmd_models}[args.command]
+    handler = {
+        "audit": _cmd_audit,
+        "context": _cmd_context,
+        "models": _cmd_models,
+        "developer": _cmd_developer,
+    }[args.command]
     try:
         # Corpus warnings belong in the report, not scattered through stdout.
         with warnings.catch_warnings():
