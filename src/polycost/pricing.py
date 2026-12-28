@@ -16,7 +16,7 @@ import datetime as _dt
 from dataclasses import dataclass, replace
 
 #: Date the price points below were last verified against provider pricing pages.
-PRICING_SNAPSHOT = _dt.date(2026, 8, 22)
+PRICING_SNAPSHOT = _dt.date(2026, 12, 28)
 
 
 @dataclass(frozen=True)
@@ -60,12 +60,14 @@ class ModelSpec:
 # and those without (Anthropic, Google), which are marked approximate.
 _MODELS: dict[str, ModelSpec] = {
     # --- OpenAI: exact tokenization via tiktoken ------------------------------
+    # Shuts down 2027-01-14, along with gpt-4o-mini.
     "gpt-4o": ModelSpec(
         "gpt-4o", "openai", 128_000, "tiktoken", "o200k_base", 2.50, 10.00
     ),
     "gpt-4o-mini": ModelSpec(
         "gpt-4o-mini", "openai", 128_000, "tiktoken", "o200k_base", 0.15, 0.60
     ),
+    # Shut down 2026-10-23; last published price, kept for comparison.
     "gpt-3.5-turbo": ModelSpec(
         "gpt-3.5-turbo", "openai", 16_385, "tiktoken", "cl100k_base", 0.50, 1.50
     ),
@@ -83,6 +85,7 @@ _MODELS: dict[str, ModelSpec] = {
         "mistral-7b", "open", 32_768, "hf", "mistralai/Mistral-7B-v0.3"
     ),
     # --- No public tokenizer: context and price are exact, counts are proxied -
+    # Retired 2026-11-30 except on Amazon Bedrock; last published price.
     "claude-sonnet-4.5": ModelSpec(
         "claude-sonnet-4.5", "anthropic", 200_000, None, None, 3.00, 15.00,
         proxy_for_tokenization="gpt-4o",

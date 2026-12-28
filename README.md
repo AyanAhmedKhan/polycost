@@ -275,6 +275,10 @@ boundaries. Tokens per segment is well defined for every writing system.
 
 ## Honest limits
 
+- **Some listed models are retired.** As of 2026-12-28, `gpt-3.5-turbo` is shut
+  down, `claude-sonnet-4.5` is retired except on Amazon Bedrock, and `gpt-4o` and
+  `gpt-4o-mini` shut down on 2027-01-14. They keep their last published prices
+  for comparison.
 - **Prices go stale.** The table carries a `PRICING_SNAPSHOT` date and the
   report warns when it is over 90 days old. Override with
   `ModelSpec.with_price()`.
