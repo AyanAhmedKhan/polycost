@@ -14,7 +14,6 @@ import pytest
 
 import polycost
 from polycost.corpus import ParallelCorpus
-from polycost.counters import BATCH_SEPARATOR
 from polycost.vertex import (
     DEFAULT_CONTEXT_WINDOW,
     KNOWN_CONTEXT_WINDOWS,
@@ -151,14 +150,14 @@ def _raise_http(code: str | int):
 
 
 def test_403_points_at_the_missing_role(monkeypatch):
-    monkeypatch.setattr("urllib.request.urlopen", _raise_http(403))
+    monkeypatch.setattr("polycost._http.open_url", _raise_http(403))
     with pytest.raises(VertexAuthError, match=r"roles/aiplatform\.user"):
         make_client().count_tokens("gemini-2.5-flash", "hi")
 
 
 def test_404_points_at_the_region(monkeypatch):
     """Not every model is served in every region -- the most confusing 404."""
-    monkeypatch.setattr("urllib.request.urlopen", _raise_http(404))
+    monkeypatch.setattr("polycost._http.open_url", _raise_http(404))
     with pytest.raises(VertexError, match=r"[Nn]ot every"):
         make_client().count_tokens("gemini-2.5-flash", "hi")
 
@@ -180,7 +179,7 @@ def test_bearer_token_is_sent(monkeypatch):
         seen.update(dict(req.header_items()))
         return FakeResponse()
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("polycost._http.open_url", fake_urlopen)
     n = make_client().count_tokens("gemini-2.5-flash", "hi")
     assert n == 11
     assert seen["Authorization"] == "Bearer fake-access-token"
@@ -205,7 +204,7 @@ def test_request_body_shape(monkeypatch):
         seen["body"] = req.data
         return FakeResponse()
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("polycost._http.open_url", fake_urlopen)
     make_client().count_tokens("gemini-2.5-flash", "hello")
     assert _json.loads(seen["body"]) == {
         "contents": [{"role": "user", "parts": [{"text": "hello"}]}]
@@ -232,8 +231,7 @@ def test_batching_collapses_request_count():
     VertexCounter(client, "m", batch=True, batch_size=50).count_total(
         [f"segment {i}" for i in range(100)]
     )
-    real = [t for t in client.counted if t not in ("", BATCH_SEPARATOR)]
-    assert len(real) == 2
+    assert len([t for t in client.counted if t.startswith("segment")]) == 2
 
 
 # --- registration + end to end -------------------------------------------
@@ -279,3 +277,56 @@ def test_audit_runs_through_the_vertex_backend():
     assert row.token_multiplier == pytest.approx(3.0)
     assert row.exact_tokenization is True
     vertex.set_default_client(None)
+
+
+def test_expired_token_refreshes_the_same_identity_once(monkeypatch):
+    """It used to discard the caller's credentials and fall back to ambient ones."""
+    creds, sent = FakeCredentials(), []
+
+    def always_401(req, timeout=None):
+        sent.append(req.get_header("Authorization"))
+        raise urllib.error.HTTPError(req.full_url, 401, "expired", {}, None)
+
+    monkeypatch.setattr("polycost._http.open_url", always_401)
+    client = VertexClient(project="p", credentials=creds)
+    client._auth_request = object()
+    with pytest.raises(VertexAuthError):
+        client.count_tokens("m", "hi")
+    assert sent == ["Bearer fake-access-token", "Bearer refreshed-token"]
+    assert client._credentials is creds
+
+
+def test_global_endpoint_has_no_region_prefix():
+    assert make_client(location="global")._endpoint("m").startswith(
+        "https://aiplatform.googleapis.com/v1/projects/test-project/locations/global/"
+    )
+
+
+def test_each_registration_keeps_its_own_project():
+    from polycost import vertex
+
+    register_vertex_models(["model-one"], project="first", credentials=FakeCredentials())
+    register_vertex_models(["model-two"], project="second", credentials=FakeCredentials())
+    assert vertex._clients.for_model("model-one")._project == "first"
+    assert vertex._clients.for_model("model-two")._project == "second"
+    vertex.set_default_client(None)
+
+
+def test_the_chosen_project_and_region_reach_the_request(monkeypatch):
+    """Naming a vertex/ model used to replace the configured client with a new one."""
+    from polycost import vertex
+
+    urls = []
+
+    def capture(self, url, payload):
+        urls.append(url)
+        return {"totalTokens": 5}
+
+    monkeypatch.setattr(VertexClient, "_post", capture)
+    client = VertexClient(project="mine", location="europe-west4", credentials=FakeCredentials())
+    client._auth_request = object()
+    vertex.set_default_client(client)
+    corpus = ParallelCorpus(segments=[{"en": "aaaa", "ta": "bbbb"}], source="synthetic")
+    polycost.audit(["en", "ta"], ["vertex/some-fresh-model"], corpus=corpus)
+    vertex.set_default_client(None)
+    assert urls and all("europe-west4" in u and "/projects/mine/" in u for u in urls)

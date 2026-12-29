@@ -34,16 +34,11 @@ class StubClient(OllamaClient):
     and batching must recover exact character counts.
     """
 
-    def __init__(self, *, empty_prompt_fails: bool = False) -> None:
+    def __init__(self) -> None:
         super().__init__(base_url="http://localhost:11434")
         self.calls: list[str] = []
-        self.empty_prompt_fails = empty_prompt_fails
 
     def _prompt_tokens(self, model: str, prompt: str) -> int:
-        from polycost.ollama import OllamaError
-
-        if prompt == "" and self.empty_prompt_fails:
-            raise OllamaError("empty prompt rejected")
         self.calls.append(prompt)
         return BOS + len(prompt)
 
@@ -63,9 +58,7 @@ def test_calibration_removes_fixed_overhead(client):
 
 def test_separator_cost_is_measured(client):
     counter = OllamaCounter(client, "stub")
-    counter._calibrate()
-    assert counter._overhead == BOS
-    assert counter._separator_cost == len(BATCH_SEPARATOR)
+    assert counter._calibrate() == (BOS, len(BATCH_SEPARATOR))
 
 
 def test_calibration_happens_once(client):
@@ -73,15 +66,8 @@ def test_calibration_happens_once(client):
     counter("a")
     counter("b")
     counter("c")
-    # 2 calibration probes ("" and separator) + 3 measurements, calibrated once
-    assert client.calls == ["", BATCH_SEPARATOR, "a", "b", "c"]
-
-
-def test_survives_backend_that_rejects_empty_prompt():
-    """Assume zero overhead rather than failing the whole audit."""
-    counter = OllamaCounter(StubClient(empty_prompt_fails=True), "stub")
-    counter._calibrate()
-    assert counter._overhead == 0
+    # 2 calibration probes + 3 measurements, calibrated once
+    assert client.calls == ["a", "a" + BATCH_SEPARATOR + "a", "a", "b", "c"]
 
 
 def test_repeated_text_is_cached(client):
@@ -113,7 +99,7 @@ def test_batching_collapses_request_count(client):
     texts = [f"segment {i}" for i in range(100)]
     counter = OllamaCounter(client, "stub", batch=True, batch_size=50)
     counter.count_total(texts)
-    probes = [c for c in client.calls if c not in ("", BATCH_SEPARATOR)]
+    probes = [c for c in client.calls if c.startswith("segment")]
     assert len(probes) == 2  # 100 segments -> 2 requests, not 100
 
 
@@ -121,7 +107,7 @@ def test_batch_size_is_respected(client):
     texts = [f"s{i}" for i in range(10)]
     counter = OllamaCounter(client, "stub", batch=True, batch_size=3)
     counter.count_total(texts)
-    probes = [c for c in client.calls if c not in ("", BATCH_SEPARATOR)]
+    probes = [c for c in client.calls if c.startswith("s")]
     assert len(probes) == 4  # ceil(10 / 3)
 
 
@@ -186,10 +172,9 @@ def test_missing_context_length_falls_back(monkeypatch):
 
 def test_audit_runs_through_the_ollama_backend(monkeypatch):
     """The real payoff: an Ollama model behaves like any other in audit()."""
-    stub = StubClient()
-    polycost.set_default_client(stub)
     monkeypatch.setattr(OllamaClient, "context_window", lambda self, m: 32768)
     register_cloud_models(["gpt-oss:20b"], api_key="stub")
+    polycost.set_default_client(StubClient())
 
     corpus = ParallelCorpus(
         segments=[{"en": "aaaa", "hi": "aaaaaaaaaaaa"}], source="synthetic"
@@ -201,3 +186,45 @@ def test_audit_runs_through_the_ollama_backend(monkeypatch):
     assert row.exact_tokenization is True
     assert row.cost_in_per_1k_segments is None  # unpriced, shown as "--"
     polycost.set_default_client(None)
+
+
+def test_cloud_key_from_the_environment_is_not_sent_elsewhere(monkeypatch):
+    monkeypatch.setenv("OLLAMA_API_KEY", "cloud-secret")
+    for url in ("http://192.168.1.20:11434", "http://[::1]:11434", "https://ollama.com.evil.test"):
+        client = OllamaClient(base_url=url)
+        assert client.is_cloud is False
+        assert client.api_key is None
+
+
+def test_registering_a_local_server_keeps_text_on_it(monkeypatch):
+    """The audit used to send the corpus to ollama.com regardless."""
+    from polycost import ollama
+
+    monkeypatch.setattr(OllamaClient, "context_window", lambda self, m: 4096)
+    register_cloud_models(["local-model"], base_url="http://localhost:11434")
+    assert ollama._clients.for_model("local-model").base_url == "http://localhost:11434"
+    polycost.set_default_client(None)
+
+
+def test_prompts_are_never_silently_truncated(monkeypatch):
+    sent = {}
+    monkeypatch.setattr(
+        OllamaClient, "_request",
+        lambda self, path, payload=None: sent.update(payload) or {"prompt_eval_count": 3},
+    )
+    OllamaClient(base_url="http://localhost:11434")._prompt_tokens("m", "hi")
+    assert sent["truncate"] is False
+    assert sent["options"]["num_predict"] == 1  # zero is dropped by the server
+
+
+def test_oversized_batches_are_split():
+    from polycost.ollama import OllamaError
+
+    class Small(StubClient):
+        def _prompt_tokens(self, model, prompt):
+            if len(prompt) > 40:
+                raise OllamaError("the input length exceeds the context length")
+            return super()._prompt_tokens(model, prompt)
+
+    texts = [f"segment number {i}" for i in range(9)]
+    assert OllamaCounter(Small(), "m").count_total(texts) == sum(map(len, texts))

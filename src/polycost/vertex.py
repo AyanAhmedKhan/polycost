@@ -29,14 +29,11 @@ on disk at all.
 
 from __future__ import annotations
 
-import json
-import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from typing import Any
 
-from .counters import CalibratedCounter
+from ._http import request_json
+from .counters import CalibratedCounter, Clients
 
 #: Vertex requires the broad cloud-platform scope for aiplatform calls.
 SCOPES = ("https://www.googleapis.com/auth/cloud-platform",)
@@ -143,21 +140,25 @@ class VertexClient:
     def _access_token(self) -> str:
         """A valid bearer token, refreshed by google-auth as needed."""
         self._ensure_credentials()
-        creds = self._credentials
-        if not creds.valid:
-            try:
-                creds.refresh(self._auth_request)
-            except Exception as exc:
-                raise VertexAuthError(
-                    f"Could not obtain an access token: {exc}. Check that the "
-                    "service account is enabled and the key has not been revoked."
-                ) from exc
-        return creds.token
+        if not self._credentials.valid:
+            self._refresh()
+        return self._credentials.token
+
+    def _refresh(self) -> None:
+        try:
+            self._credentials.refresh(self._auth_request)
+        except Exception as exc:
+            raise VertexAuthError(
+                f"Could not obtain an access token: {exc}. Check that the "
+                "service account is enabled and the key has not been revoked."
+            ) from exc
 
     # --- transport --------------------------------------------------------
 
     def _endpoint(self, model: str) -> str:
         host = self.api_host_template.format(location=self.location)
+        if self.location == "global":  # the global endpoint has no region prefix
+            host = host.replace("//global-", "//")
         model_path = urllib.parse.quote(model)
         return (
             f"{host}/v1/projects/{self.project}/locations/{self.location}"
@@ -165,57 +166,48 @@ class VertexClient:
         )
 
     def _post(self, url: str, payload: dict) -> Any:
-        data = json.dumps(payload).encode("utf-8")
-        last: Exception | None = None
+        class TokenRejected(VertexAuthError):
+            pass
 
-        for attempt in range(self.max_retries + 1):
-            headers = {
-                "Content-Type": "application/json",
-                "Authorization": f"Bearer {self._access_token()}",
-            }
-            req = urllib.request.Request(url, data=data, headers=headers)
-            try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
-            except urllib.error.HTTPError as exc:
-                body = exc.read().decode("utf-8", "replace")[:400]
-                if exc.code == 401:
-                    # Token may have expired mid-flight; one refresh and retry.
-                    if attempt < self.max_retries:
-                        self._credentials = None
-                        last = exc
-                        continue
-                    raise VertexAuthError(f"Vertex rejected the token: {body}") from exc
-                if exc.code == 403:
-                    raise VertexAuthError(
-                        "Vertex denied the request (403). The service account "
-                        "likely lacks the Vertex AI User role "
-                        "(roles/aiplatform.user), or the Vertex AI API is not "
-                        f"enabled on this project. Response: {body}"
-                    ) from exc
-                if exc.code == 404:
-                    raise VertexError(
-                        f"Model not found at {self.location!r} (404). Not every "
-                        "model is served in every region; try location='us-central1' "
-                        f"or 'global'. Response: {body}"
-                    ) from exc
-                if exc.code == 429 and attempt < self.max_retries:
-                    time.sleep(min(60, 5 * 2**attempt))
-                    last = exc
-                    continue
-                if exc.code >= 500 and attempt < self.max_retries:
-                    time.sleep(2**attempt)
-                    last = exc
-                    continue
-                raise VertexError(f"countTokens failed ({exc.code}): {body}") from exc
-            except urllib.error.URLError as exc:
-                if attempt < self.max_retries:
-                    time.sleep(2**attempt)
-                    last = exc
-                    continue
-                raise VertexError(f"could not reach {url}: {exc.reason}") from exc
+        def explain(status: int, body: str) -> Exception | None:
+            if status == 401:
+                return TokenRejected(f"Vertex rejected the token: {body}")
+            if status == 403 and "billing" in body.lower():
+                return VertexAuthError(f"Vertex denied the request (403): {body}")
+            if status == 403:
+                return VertexAuthError(
+                    "Vertex denied the request (403). The service account "
+                    "likely lacks the Vertex AI User role "
+                    "(roles/aiplatform.user), or the Vertex AI API is not "
+                    f"enabled on this project. Response: {body}"
+                )
+            if status == 404:
+                return VertexError(
+                    f"Model not found at {self.location!r} (404). Not every "
+                    "model is served in every region; try location='us-central1' "
+                    f"or 'global'. Response: {body}"
+                )
+            return None
 
-        raise VertexError(f"countTokens failed after {self.max_retries} retries: {last}")
+        def send() -> Any:
+            return request_json(
+                url,
+                service="Vertex",
+                error=VertexError,
+                payload=payload,
+                headers={"Authorization": f"Bearer {self._access_token()}"},
+                timeout=self.timeout,
+                max_retries=self.max_retries,
+                rate_limit_delay=5.0,
+                explain=explain,
+            )
+
+        try:
+            return send()
+        except TokenRejected:
+            # It may have expired mid-flight. Refresh the same identity, once.
+            self._refresh()
+            return send()
 
     # --- token counting ---------------------------------------------------
 
@@ -269,8 +261,10 @@ def register_vertex_models(
     """
     from .pricing import ModelSpec, register_model
 
+    own_client = (
+        project is not None or credentials is not None or location != DEFAULT_LOCATION
+    )
     client = VertexClient(project=project, location=location, credentials=credentials)
-    set_default_client(client)
     overrides = context_windows or {}
 
     registered = []
@@ -292,30 +286,28 @@ def register_vertex_models(
             price_out=None,
         )
         register_model(spec)
+        if own_client:
+            _clients.bind(model, client)
         registered.append(spec.name)
     return registered
 
 
-#: Client used when a spec says ``tokenizer_kind="vertex"``.
-_default_client: VertexClient | None = None
+_clients: Clients[VertexClient] = Clients(VertexClient)
 
 
 def set_default_client(client: VertexClient | None) -> None:
-    global _default_client
-    _default_client = client
+    """Use ``client`` for every ``vertex/*`` model. ``None`` resets to the default."""
+    _clients.default = client
 
 
 def get_default_client() -> VertexClient:
-    global _default_client
-    if _default_client is None:
-        _default_client = VertexClient()
-    return _default_client
+    return _clients.default
 
 
 def has_credentials() -> bool:
     """Whether Google Cloud credentials resolve, without revealing them."""
     try:
-        get_default_client()._ensure_credentials()
+        _clients.peek()._ensure_credentials()
         return True
     except VertexAuthError:
         return False

@@ -18,14 +18,24 @@ whole class of silent bugs: a 128k context window does not give every user
 """
 
 from .audit import AuditResult, LanguageResult, audit, effective_context
+from .bill import BillLine, MonthlyBill, monthly_bill
 from .corpus import (
     CorpusUnavailable,
     ParallelCorpus,
+    from_file,
     from_texts,
     load_corpus,
     load_flores,
     load_sample,
+    load_udhr,
     register_language,
+)
+from .deepinfra import (
+    DeepInfraAuthError,
+    DeepInfraBudgetExceeded,
+    DeepInfraClient,
+    DeepInfraError,
+    register_deepinfra_models,
 )
 from .gemini import (
     GeminiAuthError,
@@ -56,21 +66,26 @@ from .vertex import (
     register_vertex_models,
 )
 
-__version__ = "0.1.3"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
     # core
     "audit",
     "effective_context",
+    "monthly_bill",
     "AuditResult",
     "LanguageResult",
+    "MonthlyBill",
+    "BillLine",
     # corpora
     "ParallelCorpus",
     "load_corpus",
     "load_flores",
     "load_sample",
+    "load_udhr",
     "from_texts",
+    "from_file",
     "register_language",
     "CorpusUnavailable",
     # models
@@ -80,6 +95,12 @@ __all__ = [
     "register_model",
     "PRICING_SNAPSHOT",
     "snapshot_age_days",
+    # deepinfra
+    "register_deepinfra_models",
+    "DeepInfraClient",
+    "DeepInfraError",
+    "DeepInfraAuthError",
+    "DeepInfraBudgetExceeded",
     # gemini
     "register_gemini_models",
     "GeminiClient",

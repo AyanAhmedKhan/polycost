@@ -36,3 +36,12 @@ def test_exact_openai_encodings_match_tiktoken(name):
     """Only claim exact counts where tiktoken itself names the encoding."""
     tiktoken = pytest.importorskip("tiktoken")
     assert tiktoken.encoding_name_for_model(name) == _MODELS[name].tokenizer_id
+
+
+@pytest.mark.parametrize(("typo", "hint"), [
+    ("gpt-5.6", "gpt-5.6-sol"), ("gpt4o", "gpt-4o"), ("Qwen/Qwen3.5-9B", "deepinfra/Qwen/Qwen3.5-9B"),
+])
+def test_model_typos_get_a_suggestion(typo, hint):
+    with pytest.raises(KeyError) as info:
+        polycost.get_model(typo)
+    assert hint in info.value.args[0]

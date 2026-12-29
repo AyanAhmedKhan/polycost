@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 
@@ -159,3 +160,122 @@ def test_to_csv_has_one_row_per_result(result):
 @needs_tiktoken
 def test_str_renders_the_report(result):
     assert str(result) == result.report()
+
+
+# --- regressions from the 0.1.3 review ------------------------------------
+
+TWO = [{"en": "Add to cart", "ta": "கூடையில் சேர்"}, {"en": "Pay now", "ta": "இப்போது செலுத்து"}]
+
+
+@pytest.fixture
+def two():
+    return polycost.from_texts(TWO)
+
+
+@needs_tiktoken
+def test_a_spec_with_your_price_works_directly(two):
+    spec = polycost.get_model("gpt-4o").with_price(100, 200)
+    row = polycost.audit(["en", "ta"], [spec], corpus=two).get("gpt-4o", "en")
+    assert row.cost_in_per_1k_segments == pytest.approx(row.tokens_per_segment * 0.1)
+    assert polycost.get_model("gpt-4o").price_in == 2.50  # the registry is untouched
+
+
+@needs_tiktoken
+def test_cheapest_and_fairest_are_different_questions(two):
+    result = polycost.audit(["en", "ta"], ["gpt-5.6-sol", "gpt-3.5-turbo"], corpus=two)
+    assert result.best_model_for("ta").model == "gpt-5.6-sol"
+    assert result.cheapest_model_for("ta").model == "gpt-3.5-turbo"
+
+
+@needs_tiktoken
+def test_control_tokens_in_text_are_just_text():
+    corpus = polycost.from_texts([{"en": "stop at <|endoftext|> please", "ta": "நிறுத்து"}])
+    assert polycost.audit(["en", "ta"], ["gpt-4o"], corpus=corpus).rows
+
+
+@needs_tiktoken
+def test_a_failing_backend_does_not_lose_the_others(two, monkeypatch):
+    def down(self, *args):
+        raise polycost.OllamaError("server is down")
+
+    monkeypatch.setattr(polycost.OllamaClient, "context_window", lambda self, m: 4096)
+    monkeypatch.setattr(polycost.OllamaClient, "_prompt_tokens", down)
+    result = polycost.audit(["en", "ta"], ["gpt-4o", "ollama/x"], corpus=two)
+    assert result.models == ["gpt-4o"]
+    assert any("server is down" in w for w in result.warnings)
+
+
+def test_typos_fail_before_anything_is_measured(two, monkeypatch):
+    def fail(spec):
+        raise AssertionError("measured too early")
+
+    monkeypatch.setattr(sys.modules["polycost.audit"], "get_counter", fail)
+    with pytest.raises(KeyError, match="gpt-9000"):
+        polycost.audit(["en", "ta"], ["gpt-4o", "gpt-9000"], corpus=two)
+
+
+@needs_tiktoken
+def test_duplicates_are_measured_once(two):
+    result = polycost.audit(["en", "ta", "ta"], ["gpt-4o", "gpt-4o"], corpus=two)
+    assert len(result.rows) == 2
+
+
+def test_an_empty_corpus_is_not_replaced():
+    from polycost.corpus import ParallelCorpus
+
+    with pytest.raises(ValueError, match="no segments"):
+        polycost.audit(["en"], ["gpt-4o"], corpus=ParallelCorpus([], source="mine"))
+
+
+@pytest.mark.parametrize("bad", [{"languages": "en", "models": ["gpt-4o"]},
+                                 {"languages": ["en"], "models": "gpt-4o"}])
+def test_a_bare_string_is_not_a_list(bad):
+    with pytest.raises(TypeError, match="must be a list"):
+        polycost.audit(**bad)
+
+
+def test_margin_matches_a_hand_calculation():
+    from polycost.audit import _margin
+
+    # ratio 2.0, residuals +1 -1 +1 -1, variance 4/3, mean 2
+    assert _margin([5, 3, 5, 3], [2, 2, 2, 2]) == pytest.approx(1.96 * (4 / 3 / 4) ** 0.5 / 2)
+    assert _margin([5], [2]) is None
+
+
+@needs_tiktoken
+def test_findings_never_say_x_more(two):
+    report = polycost.audit(["en", "ta"], ["gpt-4o"], corpus=two).report()
+    assert "as many tokens as English" in report
+    assert "x more than" not in report
+
+
+@pytest.mark.parametrize("price", [float("nan"), float("inf"), -1.0])
+def test_impossible_prices_are_rejected(price):
+    with pytest.raises(ValueError, match="price_in"):
+        ModelSpec("m", "t", 1000, price_in=price)
+
+
+@needs_tiktoken
+def test_results_answer_to_the_code_you_used():
+    result = polycost.audit(["EN", "pt-BR"], ["gpt-4o"], source="udhr", limit=5)
+    assert result.get("gpt-4o", "pt-BR").language == "pt"
+    ctx = polycost.effective_context("gpt-4o", ["en", "pt-BR"], source="udhr", limit=5)
+    assert set(ctx) == {"en", "pt-BR"}
+
+
+@needs_tiktoken
+def test_claude_estimates_are_corrected_per_language():
+    """Uncorrected, Tamil on Claude looked less than half as expensive as it is."""
+    result = polycost.audit(["en", "ta"], ["claude-opus-5.6", "gpt-4o"], source="udhr")
+    plain = result.get("gpt-4o", "ta").tokens_per_segment
+    claude = result.get("claude-opus-5.6", "ta").tokens_per_segment
+    assert claude > 2 * plain
+    assert result.get("claude-opus-5.6", "ta").exact_tokenization is False
+    assert any("corrected by ratios" in w for w in result.warnings)
+
+
+@needs_tiktoken
+def test_an_unmeasured_language_is_called_out():
+    corpus = polycost.from_texts([{"en": "Hello there", "or": "ନମସ୍କାର"}])
+    result = polycost.audit(["en", "or"], ["claude-opus-5.6"], corpus=corpus)
+    assert any("No ratio was measured for or" in w for w in result.warnings)

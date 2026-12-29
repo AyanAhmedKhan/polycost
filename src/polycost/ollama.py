@@ -6,31 +6,23 @@ to learn a token count is to ask the model to evaluate a prompt and read
 ``prompt_eval_count`` off the response.
 
 That works, and the count comes from the model's real tokenizer, but it costs a
-network round trip per measurement.  Two things make it practical:
+network round trip per measurement, so segments are joined into batches and the
+fixed cost of a request is calibrated away. :mod:`polycost.counters` explains
+both corrections and how their error was checked.
 
-*Calibration.*  Even with ``raw: true`` a model may attach a BOS marker, so a
-one-token string does not necessarily report one token.  We measure the empty
-prompt once per model and subtract that overhead from every reading.
-
-*Batching.*  Counting 200 segments individually is 200 requests.  Instead we
-join them with a separator, send one request, and subtract the separator cost
-(also measured once).  What remains is sub-token noise where BPE merges across
-a join -- and because the same joining is applied to every language, that noise
-very largely cancels in the cross-language ratios polycost actually reports.
-
-Set ``batch=False`` to spend the extra requests and remove even that.
+Ollama's own default is to *truncate* a prompt that does not fit, which would
+quietly undercount the longest languages. Requests here ask it to fail instead,
+and an oversized batch is split and retried.
 """
 
 from __future__ import annotations
 
-import json
 import os
-import time
-import urllib.error
-import urllib.request
+import urllib.parse
 from typing import Any
 
-from .counters import BATCH_SEPARATOR, CalibratedCounter
+from ._http import request_json, tidy_key
+from .counters import BATCH_SEPARATOR, CalibratedCounter, Clients
 
 __all__ = [
     "BATCH_SEPARATOR",
@@ -67,10 +59,10 @@ class OllamaClient:
     Args:
         base_url: ``https://ollama.com`` for cloud, ``http://localhost:11434``
             for a local server.
-        api_key: Bearer token. Falls back to ``$OLLAMA_API_KEY``. Not needed
-            for a local server.
+        api_key: Bearer token. For Ollama Cloud this falls back to
+            ``$OLLAMA_API_KEY``; that key is never sent to any other server.
         timeout: per-request timeout in seconds.
-        max_retries: retries on 429 and 5xx, with exponential backoff.
+        max_retries: retries on 429, 5xx and connection failures.
     """
 
     def __init__(
@@ -81,19 +73,21 @@ class OllamaClient:
         max_retries: int = 3,
     ) -> None:
         self.base_url = base_url.rstrip("/")
-        self.api_key = api_key or os.environ.get("OLLAMA_API_KEY")
+        self.api_key = tidy_key(
+            api_key or (os.environ.get("OLLAMA_API_KEY") if self.is_cloud else None)
+        )
         self.timeout = timeout
         self.max_retries = max_retries
 
     @property
     def is_cloud(self) -> bool:
-        return "localhost" not in self.base_url and "127.0.0.1" not in self.base_url
+        host = urllib.parse.urlsplit(self.base_url).hostname or ""
+        return host == "ollama.com" or host.endswith(".ollama.com")
 
     # --- transport --------------------------------------------------------
 
     def _request(self, path: str, payload: dict | None = None) -> Any:
-        url = f"{self.base_url}{path}"
-        headers = {"Content-Type": "application/json"}
+        headers = {}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         elif self.is_cloud:
@@ -103,34 +97,24 @@ class OllamaClient:
                 "or pass api_key= explicitly."
             )
 
-        data = json.dumps(payload).encode("utf-8") if payload is not None else None
-        last: Exception | None = None
+        def explain(status: int, body: str) -> Exception | None:
+            if status in (401, 403):
+                return OllamaAuthError(
+                    f"Ollama rejected the credentials ({status}). "
+                    f"Check OLLAMA_API_KEY. Response: {body}"
+                )
+            return None
 
-        for attempt in range(self.max_retries + 1):
-            req = urllib.request.Request(url, data=data, headers=headers)
-            try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
-            except urllib.error.HTTPError as exc:
-                body = exc.read().decode("utf-8", "replace")[:300]
-                if exc.code in (401, 403):
-                    raise OllamaAuthError(
-                        f"Ollama rejected the credentials ({exc.code}). "
-                        "Check OLLAMA_API_KEY. Response: " + body
-                    ) from exc
-                if exc.code in (429, 500, 502, 503, 504) and attempt < self.max_retries:
-                    time.sleep(2**attempt)
-                    last = exc
-                    continue
-                raise OllamaError(f"{path} failed ({exc.code}): {body}") from exc
-            except urllib.error.URLError as exc:
-                if attempt < self.max_retries:
-                    time.sleep(2**attempt)
-                    last = exc
-                    continue
-                raise OllamaError(f"could not reach {url}: {exc.reason}") from exc
-
-        raise OllamaError(f"{path} failed after {self.max_retries} retries: {last}")
+        return request_json(
+            self.base_url + path,
+            service="Ollama",
+            error=OllamaError,
+            payload=payload,
+            headers=headers,
+            timeout=self.timeout,
+            max_retries=self.max_retries,
+            explain=explain,
+        )
 
     # --- discovery --------------------------------------------------------
 
@@ -138,18 +122,16 @@ class OllamaClient:
         """Model ids available at this endpoint."""
         if self.is_cloud:
             # The OpenAI-compatible catalog is readable without a key.
-            payload = self._request_unauthenticated("/v1/models")
+            payload = request_json(
+                self.base_url + "/v1/models",
+                service="Ollama",
+                error=OllamaError,
+                timeout=self.timeout,
+                max_retries=self.max_retries,
+            )
             return sorted(m["id"] for m in payload.get("data", []))
         payload = self._request("/api/tags")
         return sorted(m["name"] for m in payload.get("models", []))
-
-    def _request_unauthenticated(self, path: str) -> Any:
-        req = urllib.request.Request(f"{self.base_url}{path}")
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except urllib.error.URLError as exc:
-            raise OllamaError(f"could not list models: {exc}") from exc
 
     def context_window(self, model: str) -> int | None:
         """Context length reported by ``/api/show``, or None if not exposed."""
@@ -174,7 +156,10 @@ class OllamaClient:
             "prompt": prompt,
             "raw": True,       # no chat template, count only our text
             "stream": False,
-            "options": {"num_predict": 0},  # evaluate the prompt, generate nothing
+            "truncate": False,  # fail rather than count part of the text
+            "shift": False,
+            # One token, not zero: Ollama drops a zero and may then run on.
+            "options": {"num_predict": 1},
         }
         resp = self._request("/api/generate", payload)
         count = resp.get("prompt_eval_count")
@@ -200,13 +185,17 @@ class OllamaCounter(CalibratedCounter):
         model: str,
         batch: bool = True,
         batch_size: int = 50,
+        batch_chars: int = 1_500,  # servers often run with a 4k context
     ) -> None:
-        super().__init__(batch=batch, batch_size=batch_size)
+        super().__init__(batch=batch, batch_size=batch_size, batch_chars=batch_chars)
         self.client = client
         self.model = model
 
     def _raw_count(self, text: str) -> int:
         return self.client._prompt_tokens(self.model, text)
+
+    def _too_long(self, exc: Exception) -> bool:
+        return isinstance(exc, OllamaError) and "context" in str(exc).lower()
 
 
 def register_cloud_models(
@@ -236,7 +225,10 @@ def register_cloud_models(
     """
     from .pricing import ModelSpec, register_model
 
-    client = OllamaClient(base_url=base_url, api_key=api_key)
+    own_client = api_key is not None or base_url != CLOUD_BASE_URL
+    client = (
+        OllamaClient(base_url=base_url, api_key=api_key) if own_client else _clients.default
+    )
     names = models if models is not None else client.list_models()
 
     registered = []
@@ -254,22 +246,19 @@ def register_cloud_models(
             price_out=None,
         )
         register_model(spec)
+        if own_client:
+            _clients.bind(model, client)
         registered.append(spec.name)
     return registered
 
 
-#: Client used when a spec says ``tokenizer_kind="ollama"``. Override to point
-#: at a local server or to inject a stub in tests.
-_default_client: OllamaClient | None = None
+_clients: Clients[OllamaClient] = Clients(OllamaClient)
 
 
 def set_default_client(client: OllamaClient | None) -> None:
-    global _default_client
-    _default_client = client
+    """Use ``client`` for every ``ollama/*`` model. ``None`` resets to the default."""
+    _clients.default = client
 
 
 def get_default_client() -> OllamaClient:
-    global _default_client
-    if _default_client is None:
-        _default_client = OllamaClient()
-    return _default_client
+    return _clients.default

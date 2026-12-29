@@ -10,7 +10,6 @@ import pytest
 
 import polycost
 from polycost.corpus import ParallelCorpus
-from polycost.counters import BATCH_SEPARATOR
 from polycost.gemini import (
     GeminiAuthError,
     GeminiClient,
@@ -91,7 +90,7 @@ def test_key_travels_in_a_header_never_in_the_url(monkeypatch):
         seen["headers"] = dict(req.header_items())
         return FakeResponse()
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("polycost._http.open_url", fake_urlopen)
     GeminiClient(api_key="super-secret").count_tokens("gemini-2.5-flash", "hi")
 
     assert "super-secret" not in seen["url"]
@@ -107,7 +106,7 @@ def test_rejected_credentials_explain_the_service_account_trap(monkeypatch):
     def fake_urlopen(req, timeout=None):
         raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("polycost._http.open_url", fake_urlopen)
     with pytest.raises(GeminiAuthError, match="service-account JSON"):
         GeminiClient(api_key="wrong").count_tokens("gemini-2.5-flash", "hi")
 
@@ -140,7 +139,7 @@ def test_count_tokens_sends_the_documented_body(monkeypatch):
         seen["body"] = req.data
         return FakeResponse()
 
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("polycost._http.open_url", fake_urlopen)
     n = GeminiClient(api_key="k").count_tokens("gemini-2.5-flash", "hello")
 
     assert n == 42
@@ -166,8 +165,7 @@ def test_batching_is_exact(client):
 def test_batching_collapses_request_count(client):
     texts = [f"segment {i}" for i in range(100)]
     GeminiCounter(client, "m", batch=True, batch_size=50).count_total(texts)
-    real = [t for t in client.counted if t not in ("", BATCH_SEPARATOR)]
-    assert len(real) == 2
+    assert len([t for t in client.counted if t.startswith("segment")]) == 2
 
 
 def test_batched_matches_unbatched(client):
@@ -207,8 +205,6 @@ def test_unknown_model_still_registers_with_a_fallback(monkeypatch):
 
 
 def test_audit_runs_through_the_gemini_backend(monkeypatch):
-    stub = StubClient()
-    polycost.gemini.set_default_client(stub)
     monkeypatch.setattr(
         GeminiClient,
         "list_models",
@@ -217,6 +213,7 @@ def test_audit_runs_through_the_gemini_backend(monkeypatch):
         ],
     )
     register_gemini_models(["gemini-2.5-flash"], api_key="stub")
+    polycost.gemini.set_default_client(StubClient())
 
     corpus = ParallelCorpus(
         segments=[{"en": "aaaa", "ta": "aaaaaaaaaaaa"}], source="synthetic"

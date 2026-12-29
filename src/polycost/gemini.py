@@ -18,15 +18,12 @@ and auth flow.
 
 from __future__ import annotations
 
-import json
 import os
-import time
-import urllib.error
 import urllib.parse
-import urllib.request
 from typing import Any
 
-from .counters import CalibratedCounter
+from ._http import request_json, tidy_key
+from .counters import CalibratedCounter, Clients
 
 BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 
@@ -60,7 +57,7 @@ class GeminiClient:
             ``$GOOGLE_API_KEY``. Never pass a literal key in source you commit.
         base_url: override for a regional or proxied endpoint.
         timeout: per-request timeout in seconds.
-        max_retries: retries on 429 and 5xx, with exponential backoff. The free
+        max_retries: retries on 429, 5xx and connection failures. The free
             tier is as low as 10 requests/minute, so 429s are expected.
     """
 
@@ -71,7 +68,7 @@ class GeminiClient:
         timeout: float = 60.0,
         max_retries: int = 4,
     ) -> None:
-        self.api_key = api_key or _api_key_from_env()
+        self.api_key = tidy_key(api_key or _api_key_from_env())
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.max_retries = max_retries
@@ -84,47 +81,28 @@ class GeminiClient:
                 "your environment. Do not hard-code it."
             )
 
-        url = f"{self.base_url}{path}"
-        headers = {
-            "Content-Type": "application/json",
+        def explain(status: int, body: str) -> Exception | None:
+            if status in (401, 403):
+                return GeminiAuthError(
+                    f"Gemini rejected the credentials ({status}). A plain "
+                    "AI Studio API key is required -- a service-account JSON "
+                    "is for Vertex AI and will not work here. "
+                    f"Response: {body}"
+                )
+            return None
+
+        return request_json(
+            self.base_url + path,
+            service="Gemini",
+            error=GeminiError,
+            payload=payload,
             # Header rather than ?key= so the secret stays out of URLs and logs.
-            "x-goog-api-key": self.api_key,
-        }
-        data = json.dumps(payload).encode("utf-8") if payload is not None else None
-        last: Exception | None = None
-
-        for attempt in range(self.max_retries + 1):
-            req = urllib.request.Request(url, data=data, headers=headers)
-            try:
-                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                    return json.loads(resp.read().decode("utf-8"))
-            except urllib.error.HTTPError as exc:
-                body = exc.read().decode("utf-8", "replace")[:300]
-                if exc.code in (401, 403):
-                    raise GeminiAuthError(
-                        f"Gemini rejected the credentials ({exc.code}). A plain "
-                        "AI Studio API key is required -- a service-account JSON "
-                        "is for Vertex AI and will not work here. "
-                        f"Response: {body}"
-                    ) from exc
-                if exc.code == 429 and attempt < self.max_retries:
-                    # Free tier can be 10 RPM; back off generously.
-                    time.sleep(min(60, 5 * 2**attempt))
-                    last = exc
-                    continue
-                if exc.code >= 500 and attempt < self.max_retries:
-                    time.sleep(2**attempt)
-                    last = exc
-                    continue
-                raise GeminiError(f"{path} failed ({exc.code}): {body}") from exc
-            except urllib.error.URLError as exc:
-                if attempt < self.max_retries:
-                    time.sleep(2**attempt)
-                    last = exc
-                    continue
-                raise GeminiError(f"could not reach {url}: {exc.reason}") from exc
-
-        raise GeminiError(f"{path} failed after {self.max_retries} retries: {last}")
+            headers={"x-goog-api-key": self.api_key},
+            timeout=self.timeout,
+            max_retries=self.max_retries,
+            rate_limit_delay=5.0,  # the free tier can be 10 requests/minute
+            explain=explain,
+        )
 
     # --- discovery --------------------------------------------------------
 
@@ -217,7 +195,8 @@ def register_gemini_models(
     """
     from .pricing import ModelSpec, register_model
 
-    client = GeminiClient(api_key=api_key, base_url=base_url)
+    own_client = api_key is not None or base_url != BASE_URL
+    client = GeminiClient(api_key=api_key, base_url=base_url) if own_client else _clients.default
     discovered = {m["name"]: m for m in client.list_models()}
 
     names = models if models is not None else sorted(discovered)
@@ -237,27 +216,24 @@ def register_gemini_models(
             price_out=None,
         )
         register_model(spec)
+        if own_client:
+            _clients.bind(model, client)
         registered.append(spec.name)
     return registered
 
 
-#: Client used when a spec says ``tokenizer_kind="gemini"``. Override to inject
-#: a stub in tests or point at a proxy.
-_default_client: GeminiClient | None = None
+_clients: Clients[GeminiClient] = Clients(GeminiClient)
 
 
 def set_default_client(client: GeminiClient | None) -> None:
-    global _default_client
-    _default_client = client
+    """Use ``client`` for every ``gemini/*`` model. ``None`` resets to the default."""
+    _clients.default = client
 
 
 def get_default_client() -> GeminiClient:
-    global _default_client
-    if _default_client is None:
-        _default_client = GeminiClient()
-    return _default_client
+    return _clients.default
 
 
 def has_credentials() -> bool:
-    """Whether a Gemini key is available, without revealing it."""
-    return bool(get_default_client().api_key)
+    """Whether a Gemini key is configured, without revealing it."""
+    return bool(_clients.peek().api_key)
